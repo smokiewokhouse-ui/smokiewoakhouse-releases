@@ -6,12 +6,32 @@ on:
         description: Successful Android workflow run containing the signed candidate
         required: true
         type: string
+      verify_only:
+        description: Download and verify the candidate without publishing
+        type: boolean
+        default: true
 
 permissions: {}
 
 jobs:
+  verify:
+    if: github.ref == 'refs/heads/main' && inputs.verify_only
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Download and verify private candidate
+        env:
+          GH_TOKEN: ${{ secrets.SOURCE_ACTIONS_READ_TOKEN }}
+          RUN_ID: ${{ inputs.run_id }}
+        run: bash .github/scripts/verify-android-candidate.sh
+
   publish:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && !inputs.verify_only
     runs-on: ubuntu-latest
     environment: production
     concurrency:
@@ -27,27 +47,13 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.SOURCE_ACTIONS_READ_TOKEN }}
           RUN_ID: ${{ inputs.run_id }}
-          SOURCE_REPOSITORY: smokiewokhouse-ui/smokiewoakhouse
           PUBLICATION_ENABLED: ${{ vars.ANDROID_PUBLICATION_ENABLED }}
         run: |
           set -euo pipefail
           test "$PUBLICATION_ENABLED" = true
-          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
-          run=$(gh api "repos/$SOURCE_REPOSITORY/actions/runs/$RUN_ID")
-          jq -e --arg repo "$SOURCE_REPOSITORY" '
-            .path == ".github/workflows/android.yml" and .conclusion == "success"
-            and .head_branch == "main" and .head_repository.full_name == $repo
-            and (.event == "push" or .event == "workflow_dispatch")' <<< "$run"
-          sha=$(jq -r .head_sha <<< "$run")
+          bash .github/scripts/verify-android-candidate.sh
           candidate="$RUNNER_TEMP/android-candidate"
-          gh run download "$RUN_ID" --repo "$SOURCE_REPOSITORY" --name signed-production-candidate --dir "$candidate"
-          cd "$candidate"
-          digest=$(sha256sum app.apk | cut -d ' ' -f1)
-          jq -e --arg sha "$sha" --arg digest "$digest" '
-            .sourceCommit == $sha and .sha256 == $digest and .apk == "app.apk"
-            and .channel == "production" and .packageId == "com.example.smokiewoakhouse"
-            and (.versionCode | type == "number")' update.json
-          cd "$GITHUB_WORKSPACE"
+          sha=$(jq -er .sourceCommit "$candidate/update.json")
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git fetch origin
