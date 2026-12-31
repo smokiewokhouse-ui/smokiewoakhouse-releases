@@ -1,0 +1,11 @@
+{
+  "channel": "production",
+  "packageId": "com.example.smokiewoakhouse",
+  "versionCode": 1,
+  "versionName": "1.0",
+  "sourceCommit": "9e1371bced386f3f5b36810de4ea1d2f6ed1ac49",
+  "releaseTag": "android-1",
+  "sha256": "c0b1040c91917c87c36f4392cdeba999fc703aef20e14db72a8a4be4b3d22ff0",
+  "certificateSha256": "3b8e8c1e88e8e2f26b5135f794baa3a97178d6e6ddaa2d66cd4f559e2bfc36d7",
+  "apk": "app.apk"
+}
