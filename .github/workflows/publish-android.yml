@@ -1,0 +1,70 @@
+name: Publish Android
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Successful Android workflow run containing the signed candidate
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: production
+    concurrency:
+      group: android-production
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Verify candidate and publish
+        env:
+          GH_TOKEN: ${{ secrets.SOURCE_ACTIONS_READ_TOKEN }}
+          RUN_ID: ${{ inputs.run_id }}
+          SOURCE_REPOSITORY: smokiewokhouse-ui/smokiewoakhouse
+          PUBLICATION_ENABLED: ${{ vars.ANDROID_PUBLICATION_ENABLED }}
+        run: |
+          set -euo pipefail
+          test "$PUBLICATION_ENABLED" = true
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+          run=$(gh api "repos/$SOURCE_REPOSITORY/actions/runs/$RUN_ID")
+          jq -e --arg repo "$SOURCE_REPOSITORY" '
+            .path == ".github/workflows/android.yml" and .conclusion == "success"
+            and .head_branch == "main" and .head_repository.full_name == $repo
+            and (.event == "push" or .event == "workflow_dispatch")' <<< "$run"
+          sha=$(jq -r .head_sha <<< "$run")
+          candidate="$RUNNER_TEMP/android-candidate"
+          gh run download "$RUN_ID" --repo "$SOURCE_REPOSITORY" --name signed-production-candidate --dir "$candidate"
+          cd "$candidate"
+          digest=$(sha256sum app.apk | cut -d ' ' -f1)
+          jq -e --arg sha "$sha" --arg digest "$digest" '
+            .sourceCommit == $sha and .sha256 == $digest and .apk == "app.apk"
+            and .channel == "production" and .packageId == "com.example.smokiewoakhouse"
+            and (.versionCode | type == "number")' update.json
+          cd "$GITHUB_WORKSPACE"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git fetch origin
+          if git show-ref --verify --quiet refs/remotes/origin/release; then
+            git checkout -B release origin/release
+            git ls-files | diff - <(printf 'app.apk\nupdate.json\n')
+            previous=$(jq -er .versionCode update.json)
+            next=$(jq -er .versionCode "$candidate/update.json")
+            test "$next" -gt "$previous"
+            test "$(jq -er .certificateSha256 update.json)" = "$(jq -er .certificateSha256 "$candidate/update.json")"
+          else
+            git switch --orphan release
+          fi
+          cp "$candidate/app.apk" "$candidate/update.json" .
+          git add -- app.apk update.json
+          tag=$(jq -er .releaseTag update.json)
+          [[ "$tag" =~ ^android-[1-9][0-9]*$ ]]
+          git commit -m "Publish $tag from $sha"
+          git tag "$tag"
+          git push --atomic origin HEAD:refs/heads/release "refs/tags/$tag"
